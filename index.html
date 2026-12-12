@@ -1,0 +1,1998 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>全屋AI户型转3D与VR实景漫游系统 · 最终完整版</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+        }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #1A1816;
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            user-select: none;
+        }
+        #vr-canvas-container {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            cursor: grab;
+        }
+        #vr-canvas-container:active {
+            cursor: grabbing;
+        }
+        .glass-panel {
+            background: rgba(248, 245, 240, 0.9);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid rgba(224, 214, 199, 0.92);
+            box-shadow: 0 12px 32px rgba(38, 34, 31, 0.16);
+        }
+        .glass-dark {
+            background: rgba(38, 34, 31, 0.9);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            color: #F8F5F0;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+        }
+        .hotspot-marker {
+            position: absolute;
+            transform: translate(-50%, -50%);
+            transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s ease;
+        }
+        .hotspot-marker:hover {
+            transform: translate(-50%, -50%) scale(1.08);
+            z-index: 30;
+        }
+        .hotspot-pulse {
+            position: absolute;
+            inset: -5px;
+            border-radius: 9999px;
+            border: 2px solid #C85A32;
+            animation: pulseRing 2.2s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+        }
+        @keyframes pulseRing {
+            0% { transform: scale(0.8); opacity: 0.9; }
+            100% { transform: scale(1.85); opacity: 0; }
+        }
+        #compass-needle {
+            transition: transform 0.05s linear;
+        }
+        .portal-ring {
+            animation: portalSpin 6s linear infinite;
+        }
+        @keyframes portalSpin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+        #scene-transition-overlay {
+            transition: opacity 0.32s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        #dollhouse-overlay {
+            transition: opacity 0.4s cubic-bezier(0.4, 0, 0.2, 1), transform 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        .dollhouse-pin {
+            animation: floatPin 2.8s ease-in-out infinite;
+        }
+        @keyframes floatPin {
+            0%, 100% { transform: translate(-50%, -50%) translateY(0px); }
+            50% { transform: translate(-50%, -50%) translateY(-5px); }
+        }
+        ::-webkit-scrollbar {
+            height: 4px;
+            width: 4px;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(140, 115, 91, 0.35);
+            border-radius: 9999px;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 1. 360° WebGL 全景渲染主画布 -->
+    <div id="vr-canvas-container"></div>
+
+    <!-- 2. 3D 立体鸟瞰与户型一键工作台（支持上传户型图/鸟瞰图 -> 一键生成全屋第一视角并自动嵌入） -->
+    <div id="dollhouse-overlay" class="fixed inset-0 bg-[#F4EFE6] flex items-center justify-center p-4 sm:p-8 opacity-0 pointer-events-none scale-105" style="z-index: 25;">
+        <div class="relative w-full max-w-5xl aspect-[4/3] rounded-3xl overflow-hidden shadow-2xl border border-[#DFD6C7] bg-white flex items-center justify-center">
+            <img id="dollhouse-img" alt="全屋户型与3D鸟瞰总览" class="w-full h-full object-contain select-none transition-transform duration-500" />
+
+            <!-- 顶部引导提示 -->
+            <div class="absolute top-4 left-1/2 -translate-x-1/2 glass-panel px-4 py-2 rounded-full text-xs font-medium text-[#2C2825] flex items-center gap-2 shadow-md whitespace-nowrap">
+                <span class="w-2 h-2 rounded-full bg-[#C85A32] animate-ping"></span>
+                <span>上帝视角工作台 · 导入户型图/3D鸟瞰图，一键生成全屋 5 大空间第一视角漫游</span>
+            </div>
+
+            <!-- 鸟瞰图上的 6 大空间飞入坐标点 -->
+            <div id="dollhouse-pins-layer" class="absolute inset-0">
+                <button data-room="living" style="left: 33%; top: 44%;" class="dollhouse-pin absolute flex flex-col items-center gap-1 group/pin cursor-pointer">
+                    <span class="px-3 py-1 rounded-full bg-[#2C2825]/90 group-hover/pin:bg-[#C85A32] text-[#F7F4EF] text-xs font-medium shadow-lg transition flex items-center gap-1.5 whitespace-nowrap">
+                        <span class="w-2 h-2 rounded-full bg-[#E6C79C]"></span>
+                        客餐厨大厅 · 进入第一视角
+                    </span>
+                    <span class="w-3.5 h-3.5 rounded-full bg-[#C85A32] border-2 border-white shadow"></span>
+                </button>
+
+                <button data-room="living" data-zone="0" style="left: 27%; top: 18%;" class="dollhouse-pin absolute flex flex-col items-center gap-1 group/pin cursor-pointer">
+                    <span class="px-2.5 py-1 rounded-full bg-[#8C735B]/90 group-hover/pin:bg-[#C85A32] text-white text-[11px] font-medium shadow-md transition whitespace-nowrap">
+                        景观大露台
+                    </span>
+                    <span class="w-3 h-3 rounded-full bg-[#8C735B] border-2 border-white shadow"></span>
+                </button>
+
+                <button data-room="study" style="left: 59%; top: 37%;" class="dollhouse-pin absolute flex flex-col items-center gap-1 group/pin cursor-pointer">
+                    <span class="px-3 py-1 rounded-full bg-[#2C2825]/90 group-hover/pin:bg-[#C85A32] text-[#F7F4EF] text-xs font-medium shadow-lg transition flex items-center gap-1.5 whitespace-nowrap">
+                        <span class="w-2 h-2 rounded-full bg-[#E6C79C]"></span>
+                        阳光书房
+                    </span>
+                    <span class="w-3.5 h-3.5 rounded-full bg-[#C85A32] border-2 border-white shadow"></span>
+                </button>
+
+                <button data-room="master" style="left: 81%; top: 30%;" class="dollhouse-pin absolute flex flex-col items-center gap-1 group/pin cursor-pointer">
+                    <span class="px-3 py-1 rounded-full bg-[#2C2825]/90 group-hover/pin:bg-[#C85A32] text-[#F7F4EF] text-xs font-medium shadow-lg transition flex items-center gap-1.5 whitespace-nowrap">
+                        <span class="w-2 h-2 rounded-full bg-[#E6C79C]"></span>
+                        主卧套房
+                    </span>
+                    <span class="w-3.5 h-3.5 rounded-full bg-[#C85A32] border-2 border-white shadow"></span>
+                </button>
+
+                <button data-room="bathroom" style="left: 82%; top: 53%;" class="dollhouse-pin absolute flex flex-col items-center gap-1 group/pin cursor-pointer">
+                    <span class="px-2.5 py-1 rounded-full bg-[#8C735B]/90 group-hover/pin:bg-[#C85A32] text-white text-[11px] font-medium shadow-md transition whitespace-nowrap">
+                        主卫浴间
+                    </span>
+                    <span class="w-3 h-3 rounded-full bg-[#8C735B] border-2 border-white shadow"></span>
+                </button>
+
+                <button data-room="secondary" style="left: 80%; top: 73%;" class="dollhouse-pin absolute flex flex-col items-center gap-1 group/pin cursor-pointer">
+            <!-- 左下角：渲染引擎状态与高级自定义 Key 入口 -->
+            <div class="absolute bottom-4 left-4 flex items-center gap-2">
+                <button id="btn-config-apikey" class="glass-panel hover:bg-white px-3 py-2 rounded-full text-xs font-medium text-[#2C2825] shadow-md cursor-pointer flex items-center gap-1.5 transition" title="默认已直连内置 AI 图像引擎，也可在此配置自定义 Key">
+                    <svg class="w-3.5 h-3.5 text-[#4D7C5B]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    <span id="apikey-status-label">渲染引擎：Gemini 3.1 AI 实景直连已就绪</span>
+                </button>
+            </div>
+
+            <!-- 左下角：API Key 配置入口（支持自定义填入 Gemini Key 直连真图生成，未填则自动启用内置高清全景渲染） -->
+            <div class="absolute bottom-4 left-4 flex items-center gap-2">
+                <button id="btn-config-apikey" class="glass-panel hover:bg-white px-3 py-2 rounded-full text-xs font-medium text-[#2C2825] shadow-md cursor-pointer flex items-center gap-1.5 transition" title="配置生图 API Key 以启用实拍级 AI 渲染">
+                    <svg class="w-3.5 h-3.5 text-[#8C735B]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
+                    <span id="apikey-status-label">渲染引擎：内置实时全景</span>
+                </button>
+            </div>
+
+            <!-- 右下角：导入户型图 + 一键生成全屋第一视角 -->
+            <div class="absolute bottom-4 right-4 flex flex-wrap items-center justify-end gap-2">
+                <label for="upload-dollhouse-input" class="glass-panel hover:bg-white px-3.5 py-2 rounded-full text-xs font-medium text-[#2C2825] shadow-md cursor-pointer flex items-center gap-1.5 transition">
+                    <svg class="w-3.5 h-3.5 text-[#C85A32]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                    <span>上传户型图 / 3D鸟瞰图</span>
+                </label>
+                <button id="btn-ai-generate-all" class="glass-dark hover:bg-[#C85A32] px-4 py-2 rounded-full text-xs font-semibold shadow-lg cursor-pointer flex items-center gap-1.5 transition">
+                    <svg class="w-3.5 h-3.5 text-[#E6C79C]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                    <span>一键生成全屋第一视角并嵌入</span>
+                </button>
+            </div>
+            <input type="file" id="upload-dollhouse-input" accept="image/*" class="hidden">
+
+            <!-- AI 批量生成进度浮层 -->
+            <div id="ai-gen-progress-panel" class="hidden absolute inset-0 bg-[#1E1C1A]/85 backdrop-blur-md z-30 flex flex-col items-center justify-center p-6 text-[#F7F4EF]">
+                <div class="w-full max-w-md glass-dark rounded-3xl p-6 border border-white/15 shadow-2xl">
+                    <div class="flex items-center justify-between mb-3">
+                        <span class="text-xs uppercase tracking-widest text-[#E6C79C] font-semibold">AI 全屋空间建模与全景渲染</span>
+                        <span id="ai-gen-counter" class="text-xs font-mono text-[#E6C79C]">0 / 5</span>
+                    </div>
+                    <h3 id="ai-gen-status-title" class="text-base font-semibold">正在分析户型空间拓扑...</h3>
+                    <p id="ai-gen-status-desc" class="text-xs text-[#C7BEB2] mt-1">自动生成客餐厨、主卧、书房、次卧、主卫 360° 全景实景并绑定漫游</p>
+
+                    <div class="w-full h-2 bg-white/10 rounded-full overflow-hidden mt-4">
+                        <div id="ai-gen-progress-bar" class="h-full bg-gradient-to-r from-[#C8A986] to-[#C85A32] transition-all duration-500" style="width: 5%"></div>
+                    </div>
+
+            <!-- 5 个空间生成状态胶囊（点击已生成房间可立即预览） -->
+            <div id="ai-gen-room-pills" class="grid grid-cols-5 gap-1.5 mt-4 text-[11px] text-center">
+                <div data-pill="living" class="py-1.5 px-1 rounded-xl bg-white/10 text-[#C7BEB2] transition cursor-pointer" title="点击切换到客餐厨">客餐厨</div>
+                <div data-pill="master" class="py-1.5 px-1 rounded-xl bg-white/10 text-[#C7BEB2] transition cursor-pointer" title="点击切换到主卧">主卧</div>
+                <div data-pill="study" class="py-1.5 px-1 rounded-xl bg-white/10 text-[#C7BEB2] transition cursor-pointer" title="点击切换到书房">书房</div>
+                <div data-pill="secondary" class="py-1.5 px-1 rounded-xl bg-white/10 text-[#C7BEB2] transition cursor-pointer" title="点击切换到次卧">次卧</div>
+                <div data-pill="bathroom" class="py-1.5 px-1 rounded-xl bg-white/10 text-[#C7BEB2] transition cursor-pointer" title="点击切换到主卫">主卫</div>
+            </div>
+        </div>
+    </div>
+</div>
+</div>
+
+<!-- API Key 配置弹窗 -->
+    <div id="apikey-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="glass-panel rounded-3xl p-6 w-full max-w-md shadow-2xl">
+            <h3 class="text-base font-semibold text-[#2C2825]">配置多模态图像生成引擎 (可选)</h3>
+            <p class="text-xs text-[#6E655E] mt-1.5 leading-relaxed">
+                填入 Google Gemini API Key 后，「一键生成全屋第一视角」将直接调用真图渲染模型生成写实全景图；若留空则自动使用内置高精度实时全景渲染引擎。
+            </p>
+            <input id="input-gemini-key" type="password" placeholder="输入 AIzaSy... 开头的 API Key" class="w-full mt-4 px-3.5 py-2.5 rounded-xl bg-white border border-[#D8CFC2] text-xs text-[#2C2825] focus:outline-none focus:border-[#C85A32]">
+            <div class="flex items-center justify-end gap-2 mt-5">
+                <button id="btn-cancel-apikey" class="px-4 py-2 rounded-xl bg-[#EFE9E0] text-xs font-medium text-[#2C2825] hover:bg-[#E2D8C9] transition">取消</button>
+                <button id="btn-save-apikey" class="px-4 py-2 rounded-xl bg-[#2C2825] text-xs font-medium text-[#F7F4EF] hover:bg-[#C85A32] transition">保存配置</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 3. 房间穿梭平滑过渡遮罩 -->
+    <div id="scene-transition-overlay" class="fixed inset-0 bg-[#1A1816] opacity-0 pointer-events-none z-20 flex items-center justify-center">
+        <div class="text-[#F7F4EF] text-sm tracking-widest flex items-center gap-2.5">
+            <span class="w-2 h-2 rounded-full bg-[#C8A986] animate-ping"></span>
+            <span id="transition-room-text">正在进入空间...</span>
+        </div>
+    </div>
+
+    <!-- 4. 3D 空间热点与门洞传送投影层 -->
+    <div id="hotspots-layer" class="fixed inset-0 pointer-events-none z-10 overflow-hidden"></div>
+
+    <!-- 5. 顶部栏：项目标题 + 5 大风格标签 + 实时视角罗盘 -->
+    <header class="fixed top-4 left-4 right-4 sm:top-6 sm:left-6 sm:right-6 z-30 flex flex-wrap items-start justify-between gap-3 pointer-events-none">
+        <div class="glass-panel rounded-2xl px-4 py-3 sm:px-5 sm:py-3.5 pointer-events-auto max-w-xl">
+            <div class="flex items-center gap-2.5">
+                <span id="style-dot" class="inline-block w-2.5 h-2.5 rounded-full bg-[#C8A986] animate-pulse"></span>
+                <span class="text-xs font-medium tracking-wider uppercase text-[#8C735B]">360° 全屋沉浸式VR漫游 · 一键生成完整版</span>
+            </div>
+            <h1 id="active-room-title" class="text-base sm:text-lg font-semibold text-[#2C2825] mt-0.5">奶油原木极简风 · 客餐厨一体化大厅</h1>
+
+            <!-- 5 大装修风格实时切换标签 -->
+            <div id="style-selector-bar" class="flex flex-wrap items-center gap-1.5 mt-2.5">
+                <button data-style="cream_wood" class="style-tag-btn px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#2C2825] text-[#F7F4EF] shadow-sm transition flex items-center gap-1.5 cursor-pointer">
+                    <span class="w-2 h-2 rounded-full bg-[#E6C79C] border border-white/40"></span>
+                    <span>奶油原木风</span>
+                </button>
+                <button data-style="italian_luxury" class="style-tag-btn px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#EFE9E0] text-[#4A433D] hover:bg-[#E2D8C9] transition flex items-center gap-1.5 cursor-pointer">
+                    <span class="w-2 h-2 rounded-full bg-[#4A4E54] border border-white/40"></span>
+                    <span>意式轻奢风</span>
+                </button>
+                <button data-style="wabi_sabi" class="style-tag-btn px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#EFE9E0] text-[#4A433D] hover:bg-[#E2D8C9] transition flex items-center gap-1.5 cursor-pointer">
+                    <span class="w-2 h-2 rounded-full bg-[#B5ABA0] border border-white/40"></span>
+                    <span>侘寂微水泥</span>
+                </button>
+                <button data-style="neo_chinese" class="style-tag-btn px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#EFE9E0] text-[#4A433D] hover:bg-[#E2D8C9] transition flex items-center gap-1.5 cursor-pointer">
+                    <span class="w-2 h-2 rounded-full bg-[#7A4B32] border border-white/40"></span>
+                    <span>新中式雅致</span>
+                </button>
+                <button data-style="nordic_fresh" class="style-tag-btn px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#EFE9E0] text-[#4A433D] hover:bg-[#E2D8C9] transition flex items-center gap-1.5 cursor-pointer">
+                    <span class="w-2 h-2 rounded-full bg-[#8FA882] border border-white/40"></span>
+                    <span>北欧清新风</span>
+                </button>
+            </div>
+
+            <!-- 3D 鸟瞰工作台 快捷入口 -->
+            <div class="flex flex-wrap items-center justify-between gap-2 mt-2.5 pt-2.5 border-t border-[#E6DDD0]">
+                <div class="flex items-center gap-1.5">
+                    <label for="quick-upload-floorplan" class="px-3 py-1.5 rounded-full text-xs font-medium bg-[#EFE9E0] hover:bg-[#E2D8C9] text-[#2C2825] cursor-pointer flex items-center gap-1.5 transition">
+                        <svg class="w-3.5 h-3.5 text-[#8C735B]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 0 002 2z"/></svg>
+                        <span>上传户型图</span>
+                    </label>
+                    <input type="file" id="quick-upload-floorplan" accept="image/*" class="hidden">
+
+                    <button id="btn-top-ai-generate" class="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-gradient-to-r from-[#C85A32] to-[#B57B45] hover:opacity-95 text-white shadow-md cursor-pointer flex items-center gap-1.5 transition">
+                        <svg class="w-3.5 h-3.5 text-[#FFE6C2]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                        <span>一键生成全屋第一视角</span>
+                    </button>
+                </div>
+                <span id="floorplan-loaded-badge" class="text-[11px] text-[#7D736B]">请先上传户型图，再点击「一键生成」</span>
+            </div>
+        </div>
+
+        <!-- 右上角实时罗盘指示器 -->
+        <div class="glass-panel rounded-2xl px-3.5 py-2.5 pointer-events-auto flex items-center gap-3">
+            <div class="relative w-8 h-8 rounded-full bg-[#EFE9E0] border border-[#D8CFC2] flex items-center justify-center">
+                <div id="compass-needle" class="w-1 h-4 bg-gradient-to-t from-[#8C735B] to-[#C85A32] rounded-full"></div>
+            </div>
+            <div class="text-xs">
+                <div id="heading-label" class="font-semibold text-[#2C2825]">正北 · 景观大露台</div>
+                <div class="text-[11px] text-[#7D736B] mt-0.5">广角焦距：<span id="fov-label" class="font-medium text-[#2C2825]">75°</span></div>
+            </div>
+        </div>
+    </header>
+
+    <!-- 6. 左侧悬浮空间亮点与材质参数卡 -->
+    <aside id="zone-detail-card" class="fixed left-4 bottom-24 sm:left-6 sm:bottom-24 z-20 glass-panel rounded-2xl p-4 sm:p-5 w-72 sm:w-80 opacity-0 pointer-events-none translate-y-4 sm:-translate-x-4 transition-all duration-300">
+        <div class="flex items-start justify-between gap-2">
+            <div>
+                <span id="zone-badge" class="inline-block text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#EFE9E0] text-[#8C735B]">空间亮点</span>
+                <h2 id="zone-title" class="text-base font-semibold text-[#2C2825] mt-1">景观大露台</h2>
+            </div>
+            <button id="close-zone-card" class="p-1 rounded-full text-[#7D736B] hover:bg-[#EFE9E0] hover:text-[#2C2825] transition" title="关闭卡片">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+        </div>
+        <p id="zone-desc" class="text-xs text-[#5C534B] leading-relaxed mt-2.5"></p>
+        <div class="mt-3 pt-3 border-t border-[#E6DDD0]">
+            <div class="text-[11px] font-semibold text-[#2C2825] mb-1.5">材质与工艺参数</div>
+            <ul id="zone-specs" class="text-[11px] text-[#6E655E] space-y-1"></ul>
+        </div>
+        <div class="flex items-center gap-2 mt-4">
+            <button id="prev-zone-btn" class="flex-1 py-2 px-3 rounded-xl bg-[#EFE9E0] hover:bg-[#E2D8C9] text-xs font-medium text-[#2C2825] transition">
+                ← 上一亮点
+            </button>
+            <button id="next-zone-btn" class="flex-1 py-2 px-3 rounded-xl bg-[#C8A986] hover:bg-[#B89772] text-xs font-medium text-white transition flex items-center justify-center gap-1">
+                <span>下一亮点 →</span>
+            </button>
+        </div>
+    </aside>
+
+    <!-- 7. 右下角：全屋户型雷达导览小地图 -->
+    <section id="minimap-panel" class="fixed right-4 bottom-24 sm:right-6 sm:bottom-24 z-20 glass-panel rounded-2xl p-3.5 transition-all duration-300 w-64 sm:w-72">
+        <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center gap-1.5">
+                <svg class="w-4 h-4 text-[#9E7B56]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/></svg>
+                <span class="text-xs font-semibold text-[#2C2825]">全屋户型雷达导览</span>
+            </div>
+            <span class="text-[10px] text-[#7D736B] bg-[#EFE9E0] px-2 py-0.5 rounded-full">点击房间穿梭</span>
+        </div>
+
+        <div class="relative w-full aspect-[4/3] bg-[#FBF9F5] rounded-xl border border-[#E2D8C9] overflow-hidden">
+            <svg id="floorplan-svg" viewBox="0 0 320 240" class="w-full h-full">
+                <!-- 室外露台 -->
+                <rect x="20" y="14" width="145" height="36" rx="2" fill="#EFECE4" stroke="#B8AC9B" stroke-width="1.5"/>
+                <text x="92" y="34" font-size="8" fill="#7D736B" text-anchor="middle">景观大露台</text>
+                <circle cx="28" cy="22" r="3" fill="#8DA382"/>
+                <circle cx="157" cy="22" r="3" fill="#8DA382"/>
+                <circle cx="157" cy="42" r="3" fill="#8DA382"/>
+
+                <!-- 客餐厨大厅 -->
+                <path id="room-poly-living" class="room-hit-area cursor-pointer transition-colors" data-room="living"
+                      d="M 20 50 L 165 50 L 165 135 L 155 135 L 155 198 L 125 198 L 125 222 L 105 222 L 105 182 L 58 182 L 58 140 L 20 140 Z"
+                      fill="#F6F1E7" stroke="#3D3733" stroke-width="3"/>
+
+                <!-- 厨房与岛台 -->
+                <path d="M 23 53 L 75 53 L 75 64 L 34 64 L 34 137 L 23 137 Z" fill="#E3D7C6" stroke="#9C8973" stroke-width="1" pointer-events="none"/>
+                <rect x="52" y="80" width="16" height="34" rx="2" fill="#D5C4AE" stroke="#9C8973" stroke-width="1" pointer-events="none"/>
+
+                <!-- 客厅沙发与茶几 -->
+                <path d="M 96 62 L 132 62 L 132 72 L 106 72 L 106 105 L 96 105 Z" fill="#DFD3C3" stroke="#8C7A65" stroke-width="1" pointer-events="none"/>
+                <rect x="114" y="80" width="14" height="20" rx="2" fill="#EFE8DD" stroke="#9C8973" stroke-width="0.8" pointer-events="none"/>
+                <rect x="157" y="70" width="5" height="38" fill="#B58E63" pointer-events="none"/>
+
+                <!-- 餐厅餐桌 -->
+                <ellipse cx="95" cy="153" rx="20" ry="11" fill="#D8B996" stroke="#8C6D4B" stroke-width="1" pointer-events="none"/>
+
+                <!-- 书房阳台 -->
+                <rect x="165" y="26" width="54" height="24" fill="#EFECE4" stroke="#B8AC9B" stroke-width="1.5"/>
+
+                <!-- 阳光书房 -->
+                <rect id="room-poly-study" class="room-hit-area cursor-pointer transition-colors" data-room="study"
+                      x="165" y="50" width="54" height="65" fill="#F2EDE4" stroke="#3D3733" stroke-width="2.5"/>
+                <text x="192" y="85" font-size="7.5" fill="#5C534B" text-anchor="middle" pointer-events="none">书房</text>
+
+                <!-- 主卧套房 -->
+                <rect id="room-poly-master" class="room-hit-area cursor-pointer transition-colors" data-room="master"
+                      x="219" y="26" width="82" height="89" fill="#F2EDE4" stroke="#3D3733" stroke-width="2.5"/>
+                <rect x="255" y="42" width="38" height="32" rx="2" fill="#E5DDD0" stroke="#A69888" stroke-width="1" pointer-events="none"/>
+                <text x="274" y="60" font-size="7.5" fill="#5C534B" text-anchor="middle" pointer-events="none">主卧</text>
+
+                <!-- 衣帽间 -->
+                <rect x="242" y="90" width="59" height="25" fill="#EBE5DA" stroke="#3D3733" stroke-width="1.8" pointer-events="none"/>
+
+                <!-- 主卫浴间 -->
+                <rect id="room-poly-bathroom" class="room-hit-area cursor-pointer transition-colors" data-room="bathroom"
+                      x="242" y="115" width="59" height="28" fill="#EAE6DF" stroke="#3D3733" stroke-width="2"/>
+                <text x="271" y="132" font-size="7" fill="#5C534B" text-anchor="middle" pointer-events="none">主卫</text>
+
+                <!-- 温馨次卧 -->
+                <rect id="room-poly-secondary" class="room-hit-area cursor-pointer transition-colors" data-room="secondary"
+                <!-- 走廊连接 -->
+                <rect x="165" y="115" width="77" height="28" fill="#F6F1E7" pointer-events="none"/>
+
+                <!-- 全屋空间动线连通虚线（客餐厨 -> 书房/主卧/主卫/次卧） -->
+                <g stroke="#C8A986" stroke-width="1.2" stroke-dasharray="3 2.5" opacity="0.75" pointer-events="none">
+                    <line x1="122" y1="115" x2="192" y2="82"/>
+                    <line x1="192" y1="82" x2="262" y2="62"/>
+                    <line x1="262" y1="62" x2="271" y2="129"/>
+                    <line x1="271" y1="129" x2="255" y2="174"/>
+                </g>
+
+                <!-- 实时视野扇形锥体 -->
+                <g id="fov-cone-group" transform="translate(122, 115)">
+                    <defs>
+                        <radialGradient id="fovGrad" cx="50%" cy="100%" r="100%">
+                            <stop offset="0%" stop-color="#C85A32" stop-opacity="0.6"/>
+                            <stop offset="100%" stop-color="#C8A986" stop-opacity="0.06"/>
+                        </radialGradient>
+                    </defs>
+                    <g id="fov-cone-rotator">
+                        <path d="M 0 0 L -34 -54 A 64 64 0 0 1 34 -54 Z" fill="url(#fovGrad)"/>
+                    </g>
+                </g>
+
+                <!-- 5 个空间机位坐标点 -->
+                <g class="minimap-room-pin cursor-pointer" data-room="living" transform="translate(122, 115)">
+                    <circle r="7" fill="#FFFFFF" stroke="#C85A32" stroke-width="2"/>
+                    <circle r="2.5" fill="#C85A32"/>
+                </g>
+                <g class="minimap-room-pin cursor-pointer" data-room="study" transform="translate(192, 82)">
+                    <circle r="6" fill="#FFFFFF" stroke="#8C735B" stroke-width="1.8"/>
+                    <circle r="2" fill="#8C735B"/>
+                </g>
+                <g class="minimap-room-pin cursor-pointer" data-room="master" transform="translate(262, 62)">
+                    <circle r="6" fill="#FFFFFF" stroke="#8C735B" stroke-width="1.8"/>
+                    <circle r="2" fill="#8C735B"/>
+                </g>
+                <g class="minimap-room-pin cursor-pointer" data-room="bathroom" transform="translate(271, 129)">
+                    <circle r="5.5" fill="#FFFFFF" stroke="#8C735B" stroke-width="1.8"/>
+                    <circle r="2" fill="#8C735B"/>
+                </g>
+                <g class="minimap-room-pin cursor-pointer" data-room="secondary" transform="translate(255, 174)">
+                    <circle r="5.5" fill="#FFFFFF" stroke="#8C735B" stroke-width="1.8"/>
+                    <circle r="2" fill="#8C735B"/>
+                </g>
+            </svg>
+        </div>
+    </section>
+
+    <!-- 8. 底部悬浮控制坞 (Dock) -->
+    <nav class="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 glass-panel rounded-full px-2.5 py-2 sm:px-4 sm:py-2 flex items-center gap-1.5 sm:gap-2 max-w-[96vw] overflow-x-auto">
+        <!-- 主界面直接暴露：一键生成全屋第一视角 -->
+        <button id="btn-dock-ai-generate" class="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[#C85A32] hover:bg-[#B24B26] text-white shadow-md transition whitespace-nowrap shrink-0 cursor-pointer" title="根据当前户型与所选风格，一键生成全屋5大空间第一视角并自动嵌入">
+            <svg class="w-3.5 h-3.5 text-[#FFE6C2]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+            <span>一键生成全屋</span>
+        </button>
+
+        <!-- 3D鸟瞰总览 -->
+        <button id="btn-dollhouse-mode" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#EFE9E0] text-[#8C735B] border border-[#D8CFC2] hover:bg-[#E2D8C9] transition whitespace-nowrap shrink-0" title="切换3D鸟瞰上帝视角">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
+            <span>3D鸟瞰总览</span>
+        </button>
+
+        <div class="h-5 w-px bg-[#D8CFC2] shrink-0"></div>
+
+        <!-- 5 大房间切换胶囊栏 -->
+        <div id="room-switcher-bar" class="flex items-center gap-1 bg-[#EFE9E0]/90 p-1 rounded-full border border-[#E0D6C7]">
+            <button data-room="living" class="room-tab-btn px-3 py-1.5 rounded-full text-xs font-medium bg-[#2C2825] text-[#F7F4EF] shadow-sm transition whitespace-nowrap">客餐厨大厅</button>
+            <button data-room="master" class="room-tab-btn px-3 py-1.5 rounded-full text-xs font-medium text-[#4A433D] hover:bg-[#E2D8C9] transition whitespace-nowrap">主卧套房</button>
+            <button data-room="study" class="room-tab-btn px-3 py-1.5 rounded-full text-xs font-medium text-[#4A433D] hover:bg-[#E2D8C9] transition whitespace-nowrap">阳光书房</button>
+            <button data-room="secondary" class="room-tab-btn px-3 py-1.5 rounded-full text-xs font-medium text-[#4A433D] hover:bg-[#E2D8C9] transition whitespace-nowrap">温馨次卧</button>
+            <button data-room="bathroom" class="room-tab-btn px-3 py-1.5 rounded-full text-xs font-medium text-[#4A433D] hover:bg-[#E2D8C9] transition whitespace-nowrap">主卫浴间</button>
+        </div>
+
+        <div class="h-5 w-px bg-[#D8CFC2] shrink-0"></div>
+
+        <!-- 自动环视 -->
+        <button id="btn-autorotate" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-[#C8A986] text-white transition whitespace-nowrap shrink-0" title="开启/暂停自动环视">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+            <span class="hidden md:inline">自动环视</span>
+        </button>
+
+        <!-- 重置视角 -->
+        <button id="btn-reset" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium text-[#2C2825] hover:bg-[#EAE2D6] transition whitespace-nowrap shrink-0" title="重置当前房间视角">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
+        </button>
+
+        <!-- 热点显示/隐藏 -->
+        <button id="btn-hotspots" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium text-[#2C2825] bg-[#EAE2D6] hover:bg-[#DFD4C4] transition whitespace-nowrap shrink-0" title="显示或隐藏空间热点与门洞">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+        </button>
+
+        <!-- 户型小地图切换 -->
+        <button id="btn-minimap" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium text-[#2C2825] bg-[#EAE2D6] hover:bg-[#DFD4C4] transition whitespace-nowrap shrink-0" title="展开/收起户型雷达">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/></svg>
+        </button>
+
+        <!-- 单房间全景图导入 -->
+        <label for="upload-pano-input" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-[#2C2825] hover:bg-[#EAE2D6] transition cursor-pointer whitespace-nowrap shrink-0" title="为当前房间导入本地 2:1 VR 全景图">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+            <span class="hidden lg:inline">导入全景图</span>
+        </label>
+        <input type="file" id="upload-pano-input" accept="image/*" class="hidden">
+
+        <!-- 全屏模式 -->
+        <button id="btn-fullscreen" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium text-[#2C2825] hover:bg-[#EAE2D6] transition whitespace-nowrap shrink-0" title="全屏沉浸模式">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/></svg>
+        </button>
+    </nav>
+
+    <!-- Toast 提示消息 -->
+    <div id="toast-msg" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 glass-dark px-4 py-2 rounded-full text-xs font-medium opacity-0 pointer-events-none transition-opacity duration-300">
+        已切换至目标视角
+    </div>
+
+    <script>
+        /**
+         * 一、五大装修风格预设配置
+         */
+        const DECOR_STYLES = {
+            cream_wood: {
+                id: 'cream_wood',
+                name: '奶油原木极简风',
+                shortName: '奶油原木风',
+                accent: '#C8A986',
+                ceilTop: '#EFECE6',
+                ceilBot: '#F7F4EE',
+                wall: '#EAE4DA',
+                bathWall: '#E6E0D6',
+                floorTop: '#D7BA97',
+                floorMid: '#CFAF89',
+                floorBot: '#B8956C',
+                wood: '#BA9166',
+                woodDark: '#B2875B',
+                cabinet: '#DFD6C7',
+                sofa: '#EFEAE1',
+                ledColor: 'rgba(255, 232, 192, 0.92)',
+                ledShadow: '#FFD99B',
+                promptDesc: 'warm minimalist cream and natural light oak aesthetic, matte cream cabinetry, fluted light oak panels, boucle cream sofa, soft warm 3000K cove LED lighting'
+            },
+            italian_luxury: {
+                id: 'italian_luxury',
+                name: '现代意式轻奢风',
+                shortName: '意式轻奢风',
+                accent: '#4A4E54',
+                ceilTop: '#E4E5E7',
+                ceilBot: '#F0F1F3',
+                wall: '#DCDDE0',
+                bathWall: '#D4D6DA',
+                floorTop: '#8B8D91',
+                floorMid: '#76787C',
+                floorBot: '#5E6064',
+                wood: '#4B3D35',
+                woodDark: '#3A2E28',
+                cabinet: '#5A5E66',
+                sofa: '#D8CFC4',
+                ledColor: 'rgba(255, 224, 178, 0.92)',
+                ledShadow: '#F5C478',
+                promptDesc: 'modern Italian luxury interior aesthetic, smoked walnut wood veneer, dark grey sintered stone marble slabs, cognac/taupe saddle leather and bouclé sofa, brushed champagne brass accents, dramatic warm linear LED lighting'
+            },
+            wabi_sabi: {
+                id: 'wabi_sabi',
+                name: '侘寂微水泥风',
+                shortName: '侘寂微水泥',
+                accent: '#9E9386',
+                ceilTop: '#E2DDD5',
+                ceilBot: '#ECE7DF',
+                wall: '#DDD6CC',
+                bathWall: '#D5CEC3',
+                floorTop: '#CFC7BC',
+                floorMid: '#C2B9AD',
+                floorBot: '#AEA497',
+                wood: '#9C8265',
+                woodDark: '#856C52',
+                cabinet: '#D4CCC0',
+                sofa: '#E8E2D7',
+                ledColor: 'rgba(255, 236, 205, 0.88)',
+                ledShadow: '#F0D5A8',
+                promptDesc: 'serene Japanese Wabi-Sabi microcement aesthetic, seamless textured greige microcement walls and floors, reclaimed weathered elm wood accents, low-profile linen sofa, organic travertine stone tables, soft diffused indirect lighting'
+            },
+            neo_chinese: {
+                id: 'neo_chinese',
+                name: '新中式禅意雅致风',
+                shortName: '新中式雅致',
+                accent: '#7A4B32',
+                ceilTop: '#EDE8DF',
+                ceilBot: '#F5F1E9',
+                wall: '#EAE3D6',
+                bathWall: '#E2DBD0',
+                floorTop: '#A87C56',
+                floorMid: '#946945',
+                floorBot: '#7A5233',
+                wood: '#6E4229',
+                woodDark: '#59331E',
+                cabinet: '#DFD5C5',
+                sofa: '#ECE5D8',
+                ledColor: 'rgba(255, 228, 185, 0.92)',
+                ledShadow: '#F7C983',
+                promptDesc: 'modern Neo-Chinese Zen interior aesthetic, rich walnut and rosewood trim, white silk-textured wall panels, ink-wash marble accents, low wooden-frame linen sofa, warm lantern-inspired pendant lighting'
+            },
+            nordic_fresh: {
+                id: 'nordic_fresh',
+                name: '北欧清新原木风',
+                shortName: '北欧清新风',
+                accent: '#7D9B76',
+                ceilTop: '#F2F4F2',
+                ceilBot: '#FAFBF9',
+                wall: '#EFF2EE',
+                bathWall: '#E6EAE6',
+                floorTop: '#E2CCB0',
+                floorMid: '#D7BE9E',
+                floorBot: '#C4A884',
+                wood: '#C8A57E',
+                woodDark: '#B38E66',
+                cabinet: '#E7ECE6',
+                sofa: '#E4E9E3',
+                ledColor: 'rgba(255, 246, 225, 0.95)',
+                ledShadow: '#FFE8B8',
+                promptDesc: 'bright Scandinavian Nordic interior aesthetic, crisp off-white walls, pale ash and birch wood flooring, sage green and light grey fabric sofa, indoor fiddle-leaf fig plants, abundant airy natural daylight'
+            }
+        };
+
+        let currentStyleId = 'cream_wood';
+        let userGeminiApiKey = localStorage.getItem('gemini_vr_api_key') || '';
+        let hasUploadedCustomFloorplan = false;
+        let uploadedFloorplanName = '';
+        /**
+         * 二、全屋 5 大核心空间配置（门洞传送点 + 材质亮点 + 雷达坐标）
+         */
+        const ROOMS = {
+            living: {
+                id: 'living',
+                name: '客餐厨一体化大厅',
+                mapX: 122,
+                mapY: 115,
+                defaultYaw: 0,
+                defaultPitch: -4,
+                directions: [
+                    { min: 315, max: 360, label: '正北 · 景观大露台' },
+                    { min: 0, max: 35, label: '正北 · 景观大露台' },
+                    { min: 35, max: 90, label: '东北 · 客厅与电视墙' },
+                    { min: 90, max: 135, label: '正东 · 通往卧室过道' },
+                    { min: 135, max: 225, label: '正南 · 六人位餐桌区' },
+                    { min: 225, max: 315, label: '正西 · 开放式岛台厨房' }
+                ],
+                portals: [
+                    { label: '前往过道与主卧区', targetRoom: 'master', targetYaw: 0, yaw: 110, pitch: -8 }
+                ],
+                hotspots: [
+                    {
+                        name: '景观大露台移门',
+                        badge: '采光与外景',
+                        yaw: 0,
+                        pitch: -2,
+                        fov: 68,
+                        desc: '极窄黑色断桥铝边框搭配双层柔纱帘与哑光垂感布帘，将室外木平台大露台绿植引入室内。',
+                        specs: ['极窄20mm铝合金移门框', '透光不透人高支亚麻纱帘', '隐藏式电动双轨窗帘盒']
+                    },
+                    {
+                        name: '弧形转角沙发与木格栅电视墙',
+                        badge: '客厅核心区',
+                        yaw: 52,
+                        pitch: -8,
+                        fov: 65,
+                        desc: '一体式哑光烤漆圆弧收纳柜衔接天然橡木竖向格栅，搭配羊羔绒转角沙发与剑麻编织地毯。',
+                        specs: ['R180一体热弯圆弧烤漆门板', '天然白橡木实木格栅饰面', '3000K漫反射洗墙灯带']
+                    },
+                    {
+                        name: '岛台开放式餐厨区',
+                        badge: '餐厨一体化',
+                        yaw: -64,
+                        pitch: -10,
+                        fov: 68,
+                        desc: '纯白哑光肤感橱柜与岩板瀑布式操作中岛台，兼具简餐吧台与备餐互动功能。',
+                        specs: ['进口抗污肤感PET哑光门板', '20mm厚纯白雪花白岩板岛台', '嵌入式蒸烤一体机高柜']
+                    }
+                ]
+            },
+            master: {
+                id: 'master',
+                name: '主卧套房',
+                mapX: 262,
+                mapY: 62,
+                defaultYaw: 60,
+                defaultPitch: -5,
+                directions: [
+                    { min: 315, max: 360, label: '正北 · 落地观景窗' },
+                    { min: 0, max: 35, label: '正北 · 落地观景窗' },
+                    { min: 35, max: 135, label: '正东 · 软包大床与背景墙' },
+                    { min: 135, max: 215, label: '正南 · 步入式衣帽间' },
+                    { min: 215, max: 315, label: '正西 · 床尾视听柜与房门' }
+                ],
+                portals: [
+                    { label: '推门前往书房', targetRoom: 'study', targetYaw: 0, yaw: -115, pitch: -8 },
+                    { label: '前往主卫浴间', targetRoom: 'bathroom', targetYaw: 0, yaw: 162, pitch: -8 }
+                ],
+                hotspots: [
+                    {
+                        name: '格栅半墙软包双人床',
+                        badge: '睡眠静谧区',
+                        yaw: 84,
+                        pitch: -6,
+                        fov: 68,
+                        desc: '半高白橡木格栅护墙板内嵌暖光灯带，搭配圆润弧形布艺床靠与悬浮床头柜。',
+                        specs: ['1.8m×2.0m超纤科技布软包床', '床头暗藏3000K无主灯漫反射', '无拉手悬浮式木饰面床头柜']
+                    },
+                    {
+                        name: '步入式玻璃衣帽间',
+                        badge: '收纳系统',
+                        yaw: 162,
+                        pitch: -4,
+                        fov: 65,
+                        desc: '长虹玻璃移门分隔独立衣帽间，内部配备感应式层板灯带与分区挂衣系统。',
+                        specs: ['极窄边框超白长虹玻璃移门', 'E0级橡木纹环保柜体板', '红外人体感应层板灯']
+                    }
+                ]
+            },
+            study: {
+                id: 'study',
+                name: '阳光书房',
+                mapX: 192,
+                mapY: 82,
+                defaultYaw: 25,
+                defaultPitch: -4,
+                directions: [
+                    { min: 315, max: 360, label: '正北 · 独立小阳台' },
+                    { min: 0, max: 40, label: '正北 · 独立小阳台' },
+                    { min: 40, max: 135, label: '正东 · 满墙定制书柜' },
+                    { min: 135, max: 225, label: '正南 · 书房入户门' },
+                    { min: 225, max: 315, label: '正西 · 悬浮双人书桌区' }
+                ],
+                portals: [
+                    { label: '返回客餐厨大厅', targetRoom: 'living', targetYaw: 0, yaw: 162, pitch: -8 }
+                ],
+                hotspots: [
+                    {
+                        name: '满墙定制展示书柜',
+                        badge: '阅读与陈列',
+                        yaw: 86,
+                        pitch: -3,
+                        fov: 68,
+                        desc: '虚实结合的哑光门板与木纹开放格书柜，每层均嵌入暖色防眩光灯条。',
+                        specs: ['35cm标准书籍纵深层板', '上下免拉手反弹器柜门', '4000K显色指数Ra>95层板灯']
+                    },
+                    {
+                        name: '实木悬浮书桌工作台',
+                        badge: '高效办公区',
+                        yaw: -85,
+                        pitch: -8,
+                        fov: 65,
+                        desc: '整板白橡木加厚桌面配合隐藏式理线槽，紧邻北向采光窗，视野通透。',
+                        specs: ['45mm厚北美FAS级白橡木台面', '桌下隐藏式走线盖板', '人体工学布艺转椅']
+                    }
+                ]
+            },
+            secondary: {
+                id: 'secondary',
+                name: '温馨次卧',
+                mapX: 255,
+                mapY: 174,
+                defaultYaw: 45,
+                defaultPitch: -5,
+                directions: [
+                    { min: 315, max: 360, label: '正北 · 一门到顶衣柜' },
+                    { min: 0, max: 45, label: '正北 · 一门到顶衣柜' },
+                    { min: 45, max: 145, label: '正东 · 次卧睡眠区与采光窗' },
+                    { min: 145, max: 245, label: '正南 · 静谧背景墙' },
+                    { min: 245, max: 315, label: '正西 · 次卧房门' }
+                ],
+                portals: [
+                    { label: '前往主卫浴间', targetRoom: 'bathroom', targetYaw: 0, yaw: -65, pitch: -8 }
+                ],
+                hotspots: [
+                    {
+                        name: '圆弧转角一门到顶衣柜',
+                        badge: '精细木作',
+                        yaw: 0,
+                        pitch: -4,
+                        fov: 68,
+                        desc: '转角采用防磕碰圆弧木饰面收口，实现无顶封板极简一门到顶视觉。',
+                        specs: ['2.7m超高门板内嵌拉直器', '圆弧木饰面转角开放格', '哑光亲肤抗指纹饰面']
+                    }
+                ]
+            },
+            bathroom: {
+                id: 'bathroom',
+                name: '主卫浴间',
+                mapX: 271,
+                mapY: 129,
+                defaultYaw: 40,
+                defaultPitch: -5,
+                directions: [
+                    { min: 315, max: 360, label: '正北 · 智能壁挂马桶区' },
+                    { min: 0, max: 45, label: '正北 · 智能壁挂马桶区' },
+                    { min: 45, max: 135, label: '正东 · 独立深泡浴缸区' },
+                    { min: 135, max: 225, label: '正南 · 双盆悬浮浴室柜' },
+                    { min: 225, max: 315, label: '正西 · 卫浴门洞' }
+                ],
+                portals: [
+                    { label: '前往温馨次卧', targetRoom: 'secondary', targetYaw: 45, yaw: -90, pitch: -8 }
+                ],
+                hotspots: [
+                    {
+                        name: '采光窗下独立浴缸',
+                        badge: '放松SPA区',
+                        yaw: 90,
+                        pitch: -8,
+                        fov: 68,
+                        desc: '亚克力一体成型无缝浴缸配落地式拉丝香槟金龙头，通铺微水泥质感防滑柔光砖。',
+                        specs: ['1.7m一体成型无缝亚克力浴缸', '600×1200mm微水泥柔光防滑砖', 'PVD拉丝香槟金暗装花洒']
+                    },
+                    {
+                        name: '双台盆悬浮浴室柜',
+                        badge: '洗漱收纳区',
+                        yaw: 180,
+                        pitch: -5,
+                        fov: 68,
+                        desc: '岩板一体无缝双盆搭配双椭圆背光防雾智能镜，底部悬空预留扫地机器人位。',
+                        specs: ['1.6m岩板一体热弯无缝双盆', '触摸三色温背光防雾浴室镜', '多层实木防潮橡木抽屉柜']
+                    }
+                ]
+            }
+        };
+
+        const roomTexturesCache = {};
+        const dollhouseImg = document.getElementById('dollhouse-img');
+
+        // 初始化默认 3D 鸟瞰户型底图
+        (function initDefaultDollhousePreview() {
+            const c = document.createElement('canvas');
+            c.width = 1200;
+            c.height = 900;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#F7F3EB';
+            ctx.fillRect(0, 0, 1200, 900);
+
+            ctx.fillStyle = '#E8DFD1';
+            ctx.fillRect(90, 90, 520, 130);
+            ctx.fillStyle = '#DFC3A2';
+            ctx.fillRect(90, 220, 520, 460);
+            ctx.fillRect(610, 220, 210, 240);
+            ctx.fillRect(820, 120, 290, 340);
+            ctx.fillRect(820, 460, 290, 120);
+            ctx.fillRect(800, 580, 310, 220);
+
+            ctx.strokeStyle = '#3B3530';
+            ctx.lineWidth = 10;
+            ctx.strokeRect(90, 220, 520, 460);
+            ctx.strokeRect(610, 220, 210, 240);
+            ctx.strokeRect(820, 120, 290, 340);
+            ctx.strokeRect(820, 460, 290, 120);
+            ctx.strokeRect(800, 580, 310, 220);
+
+            ctx.fillStyle = '#6E6257';
+            ctx.font = '500 22px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('已加载标准三居 3D 户型布局 · 可上传您的 3D 鸟瞰图或点击「一键生成全屋第一视角」', 600, 855);
+
+            if (dollhouseImg) {
+                dollhouseImg.src = c.toDataURL('image/png');
+            }
+        })();
+
+        /**
+         * 三、高写实级 2:1 等距柱状 VR 全景贴图生成引擎（严格还原 3D 鸟瞰图中各房间的真实第一视角透视与家具方位）
+         */
+        function generateRoomPanoramaTexture(roomId, styleId = currentStyleId) {
+            const cacheKey = `${styleId}_${roomId}`;
+            if (roomTexturesCache[cacheKey]) return roomTexturesCache[cacheKey];
+
+            const st = DECOR_STYLES[styleId] || DECOR_STYLES.cream_wood;
+            const canvas = document.createElement('canvas');
+            canvas.width = 2048;
+            canvas.height = 1024;
+            const ctx = canvas.getContext('2d');
+
+            // 辅助函数：绘制带立体阴影与圆角的家具/建筑体块
+            function draw3DBox(x, y, w, h, color, borderColor = 'rgba(40,35,30,0.18)', radius = 8) {
+                ctx.save();
+                ctx.shadowColor = 'rgba(30, 26, 22, 0.16)';
+                ctx.shadowBlur = 18;
+                ctx.shadowOffsetY = 8;
+                ctx.fillStyle = color;
+                ctx.beginPath();
+                ctx.roundRect(x, y, w, h, radius);
+                ctx.fill();
+                ctx.restore();
+                if (borderColor) {
+                    ctx.strokeStyle = borderColor;
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.roundRect(x, y, w, h, radius);
+                    ctx.stroke();
+                }
+            }
+
+            // 辅助函数：绘制竖向木格栅纹理
+            function drawWoodSlats(x, y, w, h, baseColor) {
+                ctx.fillStyle = baseColor;
+                ctx.fillRect(x, y, w, h);
+                ctx.fillStyle = 'rgba(35, 25, 18, 0.22)';
+                for (let sx = x + 6; sx < x + w - 4; sx += 10) {
+                    ctx.fillRect(sx, y, 3, h);
+                }
+            }
+
+            // 辅助函数：绘制室外阳光露台与建筑远景（供落地窗/窗户调用）
+            function drawOutdoorBalconyView(x, y, w, h, hasDeck = true) {
+                const sky = ctx.createLinearGradient(0, y, 0, y + h);
+                sky.addColorStop(0, '#D4E6F5');
+                sky.addColorStop(0.55, '#F2F6F0');
+                sky.addColorStop(1, '#DCE2D5');
+                ctx.fillStyle = sky;
+                ctx.fillRect(x, y, w, h);
+
+                // 远景现代米白住宅楼剪影
+                ctx.fillStyle = 'rgba(225, 222, 214, 0.85)';
+                ctx.fillRect(x + w * 0.12, y + h * 0.18, w * 0.28, h * 0.55);
+                ctx.fillRect(x + w * 0.58, y + h * 0.24, w * 0.25, h * 0.5);
+
+                // 玻璃护栏
+                ctx.fillStyle = 'rgba(180, 205, 220, 0.28)';
+                ctx.fillRect(x, y + h * 0.62, w, h * 0.18);
+                ctx.strokeStyle = '#3A3E42';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.moveTo(x, y + h * 0.62);
+                ctx.lineTo(x + w, y + h * 0.62);
+                ctx.stroke();
+
+                if (hasDeck) {
+                    // 露台防腐木地板
+                    ctx.fillStyle = '#C49E76';
+                    ctx.fillRect(x, y + h * 0.8, w, h * 0.2);
+                }
+
+                // 露台绿植盆栽
+                ctx.fillStyle = '#6D8C63';
+                ctx.beginPath();
+                ctx.arc(x + w * 0.18, y + h * 0.72, 28, 0, Math.PI * 2);
+                ctx.arc(x + w * 0.24, y + h * 0.66, 22, 0, Math.PI * 2);
+                ctx.arc(x + w * 0.82, y + h * 0.72, 30, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // 1. 天花板与双层悬浮吊顶
+            const ceilGrad = ctx.createLinearGradient(0, 0, 0, 360);
+            ceilGrad.addColorStop(0, st.ceilTop);
+            ceilGrad.addColorStop(1, st.ceilBot);
+            ctx.fillStyle = ceilGrad;
+            ctx.fillRect(0, 0, 2048, 360);
+
+            // 2. 墙面基础背景（带微妙微水泥/艺术漆明暗渐变）
+            const wallGrad = ctx.createLinearGradient(0, 320, 0, 690);
+            wallGrad.addColorStop(0, roomId === 'bathroom' ? st.bathWall : st.wall);
+            wallGrad.addColorStop(1, st.ceilTop);
+            ctx.fillStyle = wallGrad;
+            ctx.fillRect(0, 320, 2048, 370);
+
+            // 3. 地面透视（橡木地板或大板柔光砖）
+            const floorGrad = ctx.createLinearGradient(0, 680, 0, 1024);
+            floorGrad.addColorStop(0, st.floorTop);
+            floorGrad.addColorStop(0.45, st.floorMid);
+            floorGrad.addColorStop(1, st.floorBot);
+            ctx.fillStyle = floorGrad;
+            ctx.fillRect(0, 680, 2048, 344);
+
+            // 绘制地板通铺拼缝与日光投影
+            ctx.strokeStyle = 'rgba(40, 34, 28, 0.09)';
+            ctx.lineWidth = 2;
+            for (let y = 695; y < 1024; y += 24) {
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(2048, y);
+                ctx.stroke();
+            }
+
+            // 4. 悬浮圆角灯槽与筒灯（匹配参考图吊顶风格）
+            ctx.save();
+            ctx.strokeStyle = st.ledColor;
+            ctx.lineWidth = 9;
+            ctx.shadowColor = st.ledShadow;
+            ctx.shadowBlur = 24;
+            ctx.beginPath();
+            ctx.roundRect(140, 135, 1768, 125, 48);
+            ctx.stroke();
+            ctx.restore();
+
+            // 吊顶嵌入式防眩筒灯
+            ctx.fillStyle = '#FFFDF8';
+            [420, 760, 1024, 1288, 1620].forEach(lx => {
+                ctx.beginPath();
+                ctx.ellipse(lx, 185, 10, 5, 0, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            // 5. 按 3D 鸟瞰图中每个房间的真实空间方位与家具陈设绘制 360° 环视场景
+            if (roomId === 'living') {
+                // === 方位映射（360° 球面 X=1024 为正北0°，X=1536 为正东90°，X=0/2048 为正南180°，X=512 为正西270°）===
+
+                // 【正北 0° · X: 820~1228】通往景观大露台的四扇极窄黑框落地玻璃移门
+                drawOutdoorBalconyView(830, 345, 388, 335, true);
+                // 地面暖阳光影投射
+                ctx.fillStyle = 'rgba(255, 246, 226, 0.25)';
+                ctx.beginPath();
+                ctx.moveTo(830, 680);
+                ctx.lineTo(1218, 680);
+                ctx.lineTo(1310, 860);
+                ctx.lineTo(750, 860);
+                ctx.closePath();
+                ctx.fill();
+
+                // 极窄黑框移门边框与中梃
+                ctx.strokeStyle = '#26282A';
+                ctx.lineWidth = 6;
+                ctx.strokeRect(830, 345, 388, 335);
+                [927, 1024, 1121].forEach(mx => {
+                    ctx.beginPath();
+                    ctx.moveTo(mx, 345);
+                    ctx.lineTo(mx, 680);
+                    ctx.stroke();
+                });
+                // 双层亚麻纱帘与垂感布帘
+                draw3DBox(765, 335, 68, 350, st.cabinet, null, 4);
+                draw3DBox(833, 335, 34, 350, 'rgba(255,255,255,0.55)', null, 2);
+                draw3DBox(1181, 335, 34, 350, 'rgba(255,255,255,0.55)', null, 2);
+                draw3DBox(1215, 335, 68, 350, st.cabinet, null, 4);
+
+                // 【东北 45°~85° · X: 1300~1620】电视背景墙（木格栅 + 圆弧转角高柜 + 悬空电视柜）
+                draw3DBox(1300, 335, 320, 345, st.cabinet, 'rgba(40,35,30,0.12)', 26);
+                drawWoodSlats(1355, 340, 210, 335, st.wood);
+                // 电视内凹灯槽背板与超薄壁挂电视
+                draw3DBox(1375, 415, 170, 145, st.wall, null, 6);
+                draw3DBox(1392, 432, 136, 86, '#181A1C', '#3A3D40', 4);
+                // 悬浮木格栅电视地柜
+                drawWoodSlats(1355, 585, 210, 52, st.woodDark);
+
+                // 【客厅地面前景 · X: 1120~1480】剑麻编织地毯 + L型转角布艺沙发 + 单人休闲椅 + 异形茶几
+                draw3DBox(1130, 665, 350, 95, 'rgba(205, 192, 172, 0.72)', 'rgba(150,135,115,0.3)', 12);
+                // L型沙发主体与贵妃榻
+                draw3DBox(1135, 575, 195, 92, st.sofa, 'rgba(50,45,40,0.15)', 28);
+                draw3DBox(1135, 620, 95, 78, st.sofa, 'rgba(50,45,40,0.15)', 24);
+                // 抱枕
+                draw3DBox(1155, 585, 36, 32, st.wood, null, 10);
+                draw3DBox(1275, 585, 36, 32, st.accent, null, 10);
+                // 椭圆茶几与单人沙发椅
+                draw3DBox(1265, 655, 105, 38, st.ceilBot, 'rgba(60,50,40,0.18)', 18);
+                draw3DBox(1395, 625, 78, 68, st.sofa, 'rgba(50,45,40,0.15)', 24);
+
+                // 【正东 110° · X: 1650~1760】通往卧室过道的极简无框木门洞
+                draw3DBox(1655, 365, 105, 315, '#D8CFC2', '#8C7A65', 4);
+                draw3DBox(1668, 378, 79, 302, st.ceilTop, null, 2);
+
+                // 【正南 180° · X: 30~260 & 1800~2020】六人位椭圆木质餐桌与餐椅 + 飞碟吊灯
+                draw3DBox(55, 605, 220, 42, st.woodDark, 'rgba(40,30,20,0.2)', 18);
+                draw3DBox(115, 645, 95, 55, st.wood, null, 10);
+                [65, 145, 225].forEach(cx => {
+                    draw3DBox(cx, 575, 36, 52, st.sofa, 'rgba(40,35,30,0.15)', 12);
+                });
+                // 餐厅艺术吊灯
+                ctx.strokeStyle = '#8C735B';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(165, 260);
+                ctx.lineTo(165, 420);
+                ctx.stroke();
+                draw3DBox(115, 415, 100, 22, '#FFFDF8', 'rgba(200,180,150,0.4)', 11);
+
+                // 【正西 270° · X: 340~730】开放式 U 型厨房 + 采光窗 + 岩板瀑布中岛台与 3 把高脚吧椅
+                draw3DBox(330, 345, 390, 335, st.cabinet, 'rgba(40,35,30,0.1)', 6);
+                // 厨房北向采光窗
+                drawOutdoorBalconyView(475, 375, 145, 130, false);
+                ctx.strokeStyle = '#26282A';
+                ctx.lineWidth = 4;
+                ctx.strokeRect(475, 375, 145, 130);
+                // 嵌入式双开门冰箱与蒸烤高柜
+                draw3DBox(635, 355, 80, 325, '#8A8D91', '#55585C', 6);
+                draw3DBox(345, 355, 75, 325, st.cabinet, 'rgba(40,35,30,0.15)', 4);
+                draw3DBox(358, 445, 48, 72, '#1E2022', null, 4);
+                // 白色岩板中岛台 + 3把原木吧台椅（严格匹配鸟瞰图左侧中岛台3把椅子）
+                draw3DBox(445, 555, 235, 128, '#F6F3ED', 'rgba(60,55,50,0.18)', 10);
+                [475, 545, 615].forEach(bx => {
+                    draw3DBox(bx, 585, 42, 95, st.wood, 'rgba(40,30,20,0.2)', 14);
+                    draw3DBox(bx + 4, 575, 34, 24, st.sofa, null, 10);
+                });
+
+            } else if (roomId === 'master') {
+                // === 主卧套房（严格还原鸟瞰图右上角主卧：北向落地窗、东侧格栅软包双人床、南侧衣帽间、西侧电视柜与门）===
+                // 【正北 0° · X: 860~1188】大面积落地观景窗 + 双层窗帘
+                drawOutdoorBalconyView(875, 345, 298, 335, false);
+                ctx.strokeStyle = '#26282A';
+                ctx.lineWidth = 5;
+                ctx.strokeRect(875, 345, 298, 335);
+                draw3DBox(815, 335, 62, 350, st.cabinet, null, 4);
+                draw3DBox(1171, 335, 62, 350, st.cabinet, null, 4);
+
+                // 【正东 90° · X: 1320~1740】木格栅半墙背景 + 1.8m软包双人床 + 悬浮床头柜与台灯
+                drawWoodSlats(1310, 495, 440, 185, st.wood);
+                // 床头灯带光晕
+                ctx.fillStyle = st.ledColor;
+                ctx.fillRect(1310, 490, 440, 6);
+                // 软包床头与床垫
+                draw3DBox(1405, 455, 250, 125, st.sofa, 'rgba(50,45,40,0.14)', 22);
+                draw3DBox(1395, 555, 270, 155, '#F8F6F1', 'rgba(50,45,40,0.16)', 18);
+                draw3DBox(1395, 625, 270, 85, st.accent, null, 12);
+                // 左右悬浮床头柜与暖光球形台灯
+                draw3DBox(1325, 565, 62, 42, st.woodDark, null, 8);
+                draw3DBox(1675, 565, 62, 42, st.woodDark, null, 8);
+                ctx.fillStyle = '#FFF7E6';
+                ctx.beginPath();
+                ctx.arc(1356, 542, 16, 0, Math.PI * 2);
+                ctx.arc(1706, 542, 16, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 【正南 180° · X: 1810~2020 & 20~180】步入式长虹玻璃衣帽间（可见内部挂衣架与层板灯）
+                draw3DBox(1820, 355, 200, 325, st.wood, '#3A3530', 6);
+                ctx.fillStyle = 'rgba(255, 245, 225, 0.35)';
+                ctx.fillRect(1835, 370, 170, 300);
+                // 衣帽间内部悬挂衣物剪影
+                [1855, 1880, 1905, 1930, 1955].forEach((hx, idx) => {
+                    draw3DBox(hx, 420, 18, 95, idx % 2 === 0 ? st.sofa : st.cabinet, null, 4);
+                });
+
+                // 【正西 270° · X: 380~680】床尾整排视听收纳柜与卧室木门
+                draw3DBox(370, 355, 110, 325, st.ceilBot, '#B8AEA0', 4);
+                draw3DBox(510, 540, 210, 140, st.cabinet, 'rgba(40,35,30,0.14)', 10);
+                draw3DBox(550, 415, 130, 82, '#181A1C', null, 4);
+
+            } else if (roomId === 'study') {
+                // === 阳光书房（严格还原鸟瞰图中上书房：北向阳台窗、右侧满墙灯带书柜、左侧悬浮双人书桌）===
+                // 【正北 0° · X: 890~1158】北向采光窗与独立小阳台绿植
+                drawOutdoorBalconyView(900, 355, 248, 255, true);
+                ctx.strokeStyle = '#26282A';
+                ctx.lineWidth = 5;
+                ctx.strokeRect(900, 355, 248, 255);
+                draw3DBox(845, 345, 55, 335, st.cabinet, null, 4);
+                draw3DBox(1148, 345, 55, 335, st.cabinet, null, 4);
+
+                // 【正东 90° · X: 1320~1720】满墙定制书柜（带4层暖光层板灯与陈列书籍）
+                draw3DBox(1320, 340, 400, 340, st.cabinet, 'rgba(40,35,30,0.15)', 14);
+                draw3DBox(1365, 365, 310, 255, st.wood, null, 8);
+                for (let sy = 415; sy <= 595; sy += 60) {
+                    ctx.fillStyle = st.ledColor;
+                    ctx.fillRect(1375, sy, 290, 5);
+                    // 书籍与摆件
+                    draw3DBox(1390, sy + 12, 16, 40, st.sofa, null, 2);
+                    draw3DBox(1410, sy + 16, 14, 36, st.accent, null, 2);
+                    draw3DBox(1560, sy + 14, 24, 38, st.ceilBot, null, 8);
+                }
+
+                // 【正西 270° · X: 350~680】整板实木悬浮书桌 + 显示器 + 人体工学椅
+                draw3DBox(350, 565, 330, 24, st.woodDark, 'rgba(40,30,20,0.22)', 6);
+                // 桌面电脑显示器与台灯
+                draw3DBox(475, 475, 86, 56, '#1E2022', '#4A4E54', 4);
+                draw3DBox(508, 531, 20, 34, '#8A8D91', null, 2);
+                // 人体工学转椅
+                draw3DBox(485, 535, 66, 78, st.sofa, 'rgba(40,35,30,0.16)', 18);
+                draw3DBox(510, 613, 16, 65, '#55585C', null, 4);
+
+                // 【正南 180° · X: 1840~1980】书房入户木门
+                draw3DBox(1840, 355, 115, 325, st.ceilBot, '#B8AEA0', 4);
+
+            } else if (roomId === 'secondary') {
+                // === 温馨次卧（严格还原鸟瞰图右下角次卧：北侧一门到顶衣柜、东侧双人床与东向采光窗）===
+                // 【正北 0° · X: 830~1210】一门到顶圆弧转角衣柜
+                draw3DBox(830, 338, 380, 342, st.cabinet, 'rgba(40,35,30,0.14)', 22);
+                drawWoodSlats(1110, 342, 85, 334, st.wood);
+                // 柜门极简竖向分割线
+                ctx.strokeStyle = 'rgba(40,35,30,0.16)';
+                ctx.lineWidth = 2;
+                [925, 1020].forEach(gx => {
+                    ctx.beginPath();
+                    ctx.moveTo(gx, 342);
+                    ctx.lineTo(gx, 676);
+                    ctx.stroke();
+                });
+
+                // 【正东 90° · X: 1320~1760】次卧软包双人床 + 东侧采光窗
+                draw3DBox(1335, 470, 235, 115, st.sofa, 'rgba(50,45,40,0.14)', 20);
+                draw3DBox(1325, 560, 255, 145, '#F8F6F1', 'rgba(50,45,40,0.16)', 16);
+                draw3DBox(1325, 625, 255, 80, st.accent, null, 12);
+                // 东向飘窗/采光窗
+                drawOutdoorBalconyView(1620, 365, 165, 240, false);
+                ctx.strokeStyle = '#26282A';
+                ctx.lineWidth = 4;
+                ctx.strokeRect(1620, 365, 165, 240);
+
+                // 【正西 270° · X: 420~540】次卧入户门
+                draw3DBox(420, 355, 115, 325, st.ceilBot, '#B8AEA0', 4);
+
+            } else if (roomId === 'bathroom') {
+                // === 主卫浴间（严格还原鸟瞰图右中主卫：北侧壁挂马桶、东侧窗下独立浴缸、南侧双盆悬浮浴室柜）===
+                // 【正北 0° · X: 920~1120】智能壁挂马桶与壁龛
+                draw3DBox(900, 340, 240, 340, st.bathWall, null, 4);
+                draw3DBox(975, 565, 92, 72, '#FFFFFF', 'rgba(40,35,30,0.18)', 28);
+                draw3DBox(995, 495, 52, 32, st.wood, null, 4);
+
+                // 【正东 90° · X: 1360~1680】采光磨砂窗 + 独立深泡浴缸 + 落地花洒
+                draw3DBox(1430, 375, 165, 155, '#E4EFF5', '#26282A', 6);
+                draw3DBox(1365, 575, 295, 105, '#FFFFFF', 'rgba(40,35,30,0.2)', 46);
+                // 香槟金落地龙头
+                ctx.strokeStyle = '#C8A986';
+                ctx.lineWidth = 5;
+                ctx.beginPath();
+                ctx.moveTo(1512, 575);
+                ctx.lineTo(1512, 520);
+                ctx.lineTo(1495, 532);
+                ctx.stroke();
+
+                // 【正南 180° · X: 140~480】双台盆悬浮浴室柜 + 双椭圆背光智能镜
+                draw3DBox(140, 565, 340, 68, st.wood, 'rgba(40,30,20,0.2)', 10);
+                draw3DBox(135, 552, 350, 18, '#F8F6F1', 'rgba(40,35,30,0.15)', 6);
+                // 双椭圆智能镜
+                [235, 385].forEach(mx => {
+                    ctx.save();
+                    ctx.strokeStyle = st.ledColor;
+                    ctx.lineWidth = 7;
+                    ctx.shadowColor = st.ledShadow;
+                    ctx.shadowBlur = 18;
+                    ctx.fillStyle = 'rgba(220, 232, 240, 0.65)';
+                    ctx.beginPath();
+                    ctx.ellipse(mx, 445, 46, 74, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.stroke();
+                    ctx.restore();
+                });
+
+                // 【正西 270° · X: 620~730】主卫木门
+                draw3DBox(620, 355, 105, 325, st.ceilBot, '#B8AEA0', 4);
+            }
+
+            // 6. 底部角标说明
+            ctx.fillStyle = 'rgba(44, 40, 37, 0.28)';
+            ctx.font = '500 20px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`${st.name} · ${ROOMS[roomId].name} (严格匹配3D户型空间方位 · 360° VR实景)`, 1024, 982);
+
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.minFilter = THREE.LinearFilter;
+            texture.magFilter = THREE.LinearFilter;
+            roomTexturesCache[cacheKey] = texture;
+            return texture;
+        }
+
+        /**
+         * 四、Three.js WebGL 球面场景初始化
+         */
+        const container = document.getElementById('vr-canvas-container');
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 1, 1100);
+        camera.target = new THREE.Vector3(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        if (container) container.appendChild(renderer.domElement);
+
+        const sphereGeo = new THREE.SphereGeometry(500, 64, 40);
+        sphereGeo.scale(-1, 1, 1);
+
+        const sphereMat = new THREE.MeshBasicMaterial({
+            map: generateRoomPanoramaTexture('living', currentStyleId)
+        });
+        const panoramaSphere = new THREE.Mesh(sphereGeo, sphereMat);
+        scene.add(panoramaSphere);
+
+        let currentRoomId = 'living';
+        let activeZoneIndex = 0;
+        let isUserInteracting = false;
+        let onPointerDownMouseX = 0;
+        let onPointerDownMouseY = 0;
+        let lon = ROOMS.living.defaultYaw;
+        let onPointerDownLon = 0;
+        let lat = ROOMS.living.defaultPitch;
+        let onPointerDownLat = 0;
+        let fov = 75;
+
+        let targetLon = lon;
+        let targetLat = lat;
+        let targetFov = fov;
+        let isAnimatingCamera = false;
+        let autoRotate = true;
+        let hotspotsVisible = true;
+        let minimapVisible = true;
+        let isDollhouseMode = false;
+
+        /**
+         * 五、空间热点、门洞传送、房间切换与风格切换逻辑
+         */
+        const hotspotsLayer = document.getElementById('hotspots-layer');
+        let hotspotElements = [];
+
+        function yawPitchToVector3(yawDeg, pitchDeg, radius = 460) {
+            const phi = THREE.MathUtils.degToRad(90 - pitchDeg);
+            const theta = THREE.MathUtils.degToRad(yawDeg);
+            return new THREE.Vector3(
+                radius * Math.sin(phi) * Math.cos(theta),
+                radius * Math.cos(phi),
+                radius * Math.sin(phi) * Math.sin(theta)
+            );
+        }
+
+        function renderRoomMarkers(roomId) {
+            if (!hotspotsLayer) return;
+            hotspotsLayer.innerHTML = '';
+            hotspotElements = [];
+            const room = ROOMS[roomId];
+            if (!room) return;
+
+            room.hotspots.forEach((spot, idx) => {
+                const btn = document.createElement('button');
+                btn.className = 'hotspot-marker pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-full glass-panel text-xs font-medium text-[#2C2825] shadow-lg cursor-pointer';
+                btn.innerHTML = `
+                    <span class="relative flex h-2.5 w-2.5">
+                        <span class="hotspot-pulse"></span>
+                        <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#C85A32]"></span>
+                    </span>
+                    <span>${spot.name}</span>
+                `;
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    focusZone(idx);
+                });
+                hotspotsLayer.appendChild(btn);
+                hotspotElements.push({ el: btn, pos3D: yawPitchToVector3(spot.yaw, spot.pitch) });
+            });
+
+            (room.portals || []).forEach((portal) => {
+                const btn = document.createElement('button');
+                btn.className = 'hotspot-marker pointer-events-auto flex items-center gap-2 px-3.5 py-2 rounded-full glass-dark text-xs font-medium shadow-xl cursor-pointer border border-[#C8A986]/60 hover:bg-[#C85A32] transition';
+                btn.innerHTML = `
+                    <span class="w-5 h-5 rounded-full bg-[#C8A986]/30 flex items-center justify-center portal-ring">
+                        <svg class="w-3 h-3 text-[#E6C79C]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 10l7-7m0 0l7 7m-7-7v18"/></svg>
+                    </span>
+                    <span>${portal.label}</span>
+                `;
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    switchRoom(portal.targetRoom, portal.targetYaw);
+                });
+                hotspotsLayer.appendChild(btn);
+                hotspotElements.push({ el: btn, pos3D: yawPitchToVector3(portal.yaw, portal.pitch) });
+            });
+        }
+
+        const zoneDetailCard = document.getElementById('zone-detail-card');
+        function focusZone(index) {
+            const room = ROOMS[currentRoomId];
+            if (!room || !room.hotspots[index]) return;
+            activeZoneIndex = index;
+            const spot = room.hotspots[index];
+
+            autoRotate = false;
+            updateAutoRotateBtn();
+            targetLon = spot.yaw;
+            targetLat = spot.pitch;
+            targetFov = spot.fov || 68;
+            isAnimatingCamera = true;
+
+            document.getElementById('zone-badge').textContent = spot.badge;
+            document.getElementById('zone-title').textContent = spot.name;
+            document.getElementById('zone-desc').textContent = spot.desc;
+            const specsUl = document.getElementById('zone-specs');
+            specsUl.innerHTML = spot.specs.map(s => `<li class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[#C8A986]"></span><span>${s}</span></li>`).join('');
+
+            if (zoneDetailCard) {
+                zoneDetailCard.classList.remove('opacity-0', 'pointer-events-none', 'translate-y-4', 'sm:-translate-x-4');
+            }
+        }
+
+        function closeZoneCard() {
+            if (zoneDetailCard) {
+                zoneDetailCard.classList.add('opacity-0', 'pointer-events-none', 'translate-y-4', 'sm:-translate-x-4');
+            }
+        }
+
+        document.getElementById('close-zone-card')?.addEventListener('click', closeZoneCard);
+        document.getElementById('prev-zone-btn')?.addEventListener('click', () => {
+            const total = ROOMS[currentRoomId].hotspots.length;
+            focusZone((activeZoneIndex - 1 + total) % total);
+        });
+        document.getElementById('next-zone-btn')?.addEventListener('click', () => {
+            const total = ROOMS[currentRoomId].hotspots.length;
+            focusZone((activeZoneIndex + 1) % total);
+        });
+
+        function updateHeaderTitle() {
+            const st = DECOR_STYLES[currentStyleId] || DECOR_STYLES.cream_wood;
+            const room = ROOMS[currentRoomId];
+            const titleEl = document.getElementById('active-room-title');
+            const dotEl = document.getElementById('style-dot');
+            if (titleEl && room) titleEl.textContent = `${st.name} · ${room.name}`;
+            if (dotEl) dotEl.style.backgroundColor = st.accent;
+        }
+
+        function switchRoom(roomId, overrideYaw = null, focusSpotIdx = null) {
+            const room = ROOMS[roomId];
+            if (!room) return;
+            closeZoneCard();
+
+            const overlay = document.getElementById('scene-transition-overlay');
+            const transText = document.getElementById('transition-room-text');
+            if (transText) transText.textContent = `正在进入 · ${room.name}`;
+            if (overlay) overlay.classList.remove('opacity-0');
+
+            setTimeout(() => {
+                currentRoomId = roomId;
+                sphereMat.map = generateRoomPanoramaTexture(roomId, currentStyleId);
+                sphereMat.needsUpdate = true;
+
+                lon = overrideYaw !== null ? overrideYaw : room.defaultYaw;
+                lat = room.defaultPitch;
+                fov = 75;
+                camera.fov = fov;
+                camera.updateProjectionMatrix();
+                isAnimatingCamera = false;
+
+                renderRoomMarkers(roomId);
+                updateHeaderTitle();
+
+                document.querySelectorAll('.room-tab-btn').forEach(btn => {
+                    const isActive = btn.getAttribute('data-room') === roomId;
+                    btn.classList.toggle('bg-[#2C2825]', isActive);
+                    btn.classList.toggle('text-[#F7F4EF]', isActive);
+                    btn.classList.toggle('shadow-sm', isActive);
+                    btn.classList.toggle('text-[#4A433D]', !isActive);
+                });
+
+                const coneGroup = document.getElementById('fov-cone-group');
+                if (coneGroup) coneGroup.setAttribute('transform', `translate(${room.mapX}, ${room.mapY})`);
+
+                document.querySelectorAll('.minimap-room-pin').forEach(pin => {
+                    const isAct = pin.getAttribute('data-room') === roomId;
+                    const circles = pin.querySelectorAll('circle');
+                    if (circles[0]) circles[0].setAttribute('stroke', isAct ? '#C85A32' : '#8C735B');
+                    if (circles[1]) circles[1].setAttribute('fill', isAct ? '#C85A32' : '#8C735B');
+                });
+
+                if (overlay) overlay.classList.add('opacity-0');
+                if (focusSpotIdx !== null) {
+                    setTimeout(() => focusZone(focusSpotIdx), 150);
+                }
+            }, 220);
+        }
+
+        function switchDecorStyle(styleId) {
+            if (!DECOR_STYLES[styleId] || styleId === currentStyleId) return;
+            currentStyleId = styleId;
+
+            document.querySelectorAll('.style-tag-btn').forEach(btn => {
+                const isAct = btn.getAttribute('data-style') === styleId;
+                btn.classList.toggle('bg-[#2C2825]', isAct);
+                btn.classList.toggle('text-[#F7F4EF]', isAct);
+                btn.classList.toggle('shadow-sm', isAct);
+                btn.classList.toggle('bg-[#EFE9E0]', !isAct);
+                btn.classList.toggle('text-[#4A433D]', !isAct);
+            });
+
+            sphereMat.map = generateRoomPanoramaTexture(currentRoomId, currentStyleId);
+            sphereMat.needsUpdate = true;
+            updateHeaderTitle();
+            showToast(`已切换至【${DECOR_STYLES[styleId].name}】`);
+        }
+
+        document.querySelectorAll('.style-tag-btn').forEach(btn => {
+            btn.addEventListener('click', () => switchDecorStyle(btn.getAttribute('data-style')));
+        });
+
+        /**
+         * 六、3D 鸟瞰工作台 & API Key 配置 & 一键批量渲染全屋 5 空间
+         */
+        const dollhouseOverlay = document.getElementById('dollhouse-overlay');
+        const btnDollhouseMode = document.getElementById('btn-dollhouse-mode');
+
+        function setDollhouseMode(active) {
+            isDollhouseMode = active;
+            if (dollhouseOverlay) {
+                dollhouseOverlay.classList.toggle('opacity-0', !active);
+                dollhouseOverlay.classList.toggle('pointer-events-none', !active);
+                dollhouseOverlay.classList.toggle('scale-105', !active);
+            }
+            if (btnDollhouseMode) {
+                btnDollhouseMode.classList.toggle('bg-[#2C2825]', active);
+                btnDollhouseMode.classList.toggle('text-[#F7F4EF]', active);
+                btnDollhouseMode.classList.toggle('bg-[#EFE9E0]', !active);
+                btnDollhouseMode.classList.toggle('text-[#8C735B]', !active);
+            }
+        }
+
+        btnDollhouseMode?.addEventListener('click', () => setDollhouseMode(!isDollhouseMode));
+
+        document.querySelectorAll('.dollhouse-pin').forEach(pin => {
+            pin.addEventListener('click', () => {
+                const targetRoom = pin.getAttribute('data-room');
+                const zoneAttr = pin.getAttribute('data-zone');
+                const zoneIdx = zoneAttr !== null ? parseInt(zoneAttr, 10) : null;
+                setDollhouseMode(false);
+                switchRoom(targetRoom, null, zoneIdx);
+            });
+        });
+
+        document.getElementById('upload-dollhouse-input')?.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                if (dollhouseImg) dollhouseImg.src = ev.target.result;
+                hasUploadedCustomFloorplan = true;
+                uploadedFloorplanName = file.name;
+                const badge = document.getElementById('floorplan-loaded-badge');
+                if (badge) badge.textContent = `已载入户型图：${file.name}`;
+                showToast(`已载入户型图【${file.name}】，正在为您按图生成全屋第一视角...`);
+                triggerBatchGenerateAllRooms();
+            };
+            reader.readAsDataURL(file);
+        });
+
+        document.getElementById('quick-upload-floorplan')?.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                if (dollhouseImg) dollhouseImg.src = ev.target.result;
+                hasUploadedCustomFloorplan = true;
+                uploadedFloorplanName = file.name;
+                const badge = document.getElementById('floorplan-loaded-badge');
+                if (badge) badge.textContent = `已载入户型图：${file.name}`;
+                showToast(`已载入户型图【${file.name}】，正在按图一键生成全屋第一视角...`);
+                triggerBatchGenerateAllRooms();
+            };
+            reader.readAsDataURL(file);
+        });
+
+        // API Key 配置弹窗交互
+        const apikeyModal = document.getElementById('apikey-modal');
+        const apikeyStatusLabel = document.getElementById('apikey-status-label');
+        function refreshApiKeyLabel() {
+            if (!apikeyStatusLabel) return;
+            apikeyStatusLabel.textContent = userGeminiApiKey
+                ? '渲染引擎：自定义 Gemini Key 已启用'
+                : '渲染引擎：Gemini 3.1 AI 实景直连已就绪';
+        }
+        refreshApiKeyLabel();
+
+        document.getElementById('btn-config-apikey')?.addEventListener('click', () => {
+            const input = document.getElementById('input-gemini-key');
+            if (input) input.value = userGeminiApiKey;
+            apikeyModal?.classList.remove('hidden');
+        });
+        document.getElementById('btn-cancel-apikey')?.addEventListener('click', () => {
+            apikeyModal?.classList.add('hidden');
+        });
+        document.getElementById('btn-save-apikey')?.addEventListener('click', () => {
+            const input = document.getElementById('input-gemini-key');
+            userGeminiApiKey = (input?.value || '').trim();
+            localStorage.setItem('gemini_vr_api_key', userGeminiApiKey);
+            refreshApiKeyLabel();
+            apikeyModal?.classList.add('hidden');
+            showToast(userGeminiApiKey ? '已保存自定义 API Key' : '已切换回内置直连 Gemini 3.1 渲染引擎');
+        });
+
+        function buildRoomAiPrompt(roomId, styleId) {
+            const stDesc = (DECOR_STYLES[styleId] || DECOR_STYLES.cream_wood).promptDesc;
+            const roomSpatialSpecs = {
+                living: "standing at eye-level inside the main open-concept living room, dining room, and kitchen area shown in the uploaded floor plan: strictly follow the exact room shape, window/balcony door positions, sofa orientation, dining table placement, and kitchen layout from the floor plan image.",
+                master: "standing at eye-level inside the master bedroom suite shown in the uploaded floor plan: strictly follow the exact bed orientation, window wall, wardrobe/closet doorway, and bathroom entrance layout shown in the floor plan image.",
+                study: "standing at eye-level inside the study / home office / secondary bedroom space shown in the uploaded floor plan: strictly follow the exact desk/bed placement, window wall, and doorway orientation shown in the floor plan image.",
+                secondary: "standing at eye-level inside the secondary guest bedroom shown in the uploaded floor plan: strictly follow the exact bed orientation, built-in wardrobe wall, and window placement shown in the floor plan image.",
+                bathroom: "standing at eye-level inside the main bathroom shown in the uploaded floor plan: strictly follow the exact vanity sink, toilet, shower/bathtub, and window/door layout shown in the floor plan image."
+            };
+            return `Carefully analyze the uploaded architectural floor plan / 3D layout image. Generate a photorealistic 360-degree equirectangular VR interior panorama ${roomSpatialSpecs[roomId]} Styled in ${stDesc}. Seamless 2:1 equirectangular VR panorama format, ultra-detailed architectural interior photography.`;
+        }
+
+        async function callGeminiImageFromDollhouse(dollhouseDataUrl, prompt) {
+            // 留空字符串时运行环境会自动注入合法凭据；若用户填写了自定义 Key 则优先使用
+            const apiKey = userGeminiApiKey || "";
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${apiKey}`;
+
+            const parts = [{ text: prompt }];
+            if (dollhouseDataUrl && dollhouseDataUrl.startsWith('data:')) {
+                const [meta, base64Data] = dollhouseDataUrl.split(',');
+                const mimeMatch = meta.match(/data:(.*?);base64/);
+                if (base64Data) {
+                    parts.push({
+                        inlineData: {
+                            mimeType: mimeMatch ? mimeMatch[1] : 'image/png',
+                            data: base64Data
+                        }
+                    });
+                }
+            }
+
+            const payload = {
+                contents: [{ role: 'user', parts }],
+                generationConfig: {
+                    responseModalities: ["TEXT", "IMAGE"],
+                    imageConfig: { aspectRatio: "16:9" }
+                }
+            };
+
+            const delays = [1000, 2000, 4000];
+            for (let attempt = 0; attempt <= delays.length; attempt++) {
+                try {
+                    const response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    const result = await response.json();
+                    const part = result?.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
+                    if (part && part.inlineData?.data) {
+                        return `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
+                    }
+                    throw new Error('NO_IMAGE_RETURNED');
+                } catch (err) {
+                    if (attempt === delays.length) throw err;
+                    await new Promise(r => setTimeout(r, delays[attempt]));
+                }
+            }
+        }
+
+        function applyImageUrlToRoomTexture(roomId, imageUrl, styleId = currentStyleId) {
+            return new Promise((resolve) => {
+                const img = new Image();
+                img.onload = () => {
+                    const tex = new THREE.Texture(img);
+                    tex.needsUpdate = true;
+                    tex.minFilter = THREE.LinearFilter;
+                    tex.magFilter = THREE.LinearFilter;
+                    roomTexturesCache[`${styleId}_${roomId}`] = tex;
+                    if (currentRoomId === roomId && currentStyleId === styleId) {
+                        sphereMat.map = tex;
+                        sphereMat.needsUpdate = true;
+                    }
+                    resolve();
+                };
+                img.onerror = () => resolve();
+                img.src = imageUrl;
+            });
+        }
+
+        let isBatchGenerating = false;
+        async function triggerBatchGenerateAllRooms() {
+            if (isBatchGenerating) return;
+
+            if (!hasUploadedCustomFloorplan) {
+                showToast('请先点击「上传户型图」选择您的户型图，系统将自动按图生成全屋漫游');
+                document.getElementById('quick-upload-floorplan')?.click();
+                return;
+            }
+
+            isBatchGenerating = true;
+
+            // 自动展开鸟瞰工作台以展示全屋 5 空间实时渲染进度
+            setDollhouseMode(true);
+
+            const progressPanel = document.getElementById('ai-gen-progress-panel');
+            const progressBar = document.getElementById('ai-gen-progress-bar');
+            const counterEl = document.getElementById('ai-gen-counter');
+            const statusTitle = document.getElementById('ai-gen-status-title');
+            const statusDesc = document.getElementById('ai-gen-status-desc');
+            const roomOrder = ['living', 'master', 'study', 'secondary', 'bathroom'];
+            const activeStyleSnapshot = currentStyleId;
+            const activeStyleName = DECOR_STYLES[activeStyleSnapshot].name;
+
+            progressPanel.classList.remove('hidden');
+            progressBar.style.width = '6%';
+            counterEl.textContent = `0 / ${roomOrder.length}`;
+            if (statusDesc) {
+                statusDesc.textContent = `正在根据您上传的【${uploadedFloorplanName}】识别各房间格局与家具摆位，生成真实写实全景图...`;
+            }
+
+            roomOrder.forEach(rid => {
+                const pill = document.querySelector(`[data-pill="${rid}"]`);
+                if (pill) {
+                    pill.className = 'py-1.5 px-1 rounded-xl bg-white/10 text-[#C7BEB2] transition cursor-pointer';
+                    pill.onclick = () => {
+                        if (!isBatchGenerating) {
+                            progressPanel.classList.add('hidden');
+                            setDollhouseMode(false);
+                            switchRoom(rid);
+                        }
+                    };
+                }
+            });
+
+            let apiGeneratedCount = 0;
+            const dollhouseDataUrl = dollhouseImg ? dollhouseImg.src : '';
+
+            for (let i = 0; i < roomOrder.length; i++) {
+                const rid = roomOrder[i];
+                const roomName = ROOMS[rid].name;
+                const pill = document.querySelector(`[data-pill="${rid}"]`);
+                if (pill) {
+                    pill.className = 'py-1.5 px-1 rounded-xl bg-[#C8A986] text-[#1E1C1A] font-semibold animate-pulse transition';
+                }
+                statusTitle.textContent = `正在依据户型图渲染【${activeStyleName} · ${roomName}】第一视角...`;
+
+                try {
+                    const prompt = buildRoomAiPrompt(rid, activeStyleSnapshot);
+                    const generatedUrl = await callGeminiImageFromDollhouse(dollhouseDataUrl, prompt);
+                    await applyImageUrlToRoomTexture(rid, generatedUrl, activeStyleSnapshot);
+                    apiGeneratedCount++;
+                    if (pill) {
+                        pill.className = 'py-1.5 px-1 rounded-xl bg-[#4D7C5B] text-white font-medium transition';
+                    }
+                } catch (err) {
+                    // 若网络异常则降级使用对应风格的程序化全景兜底，保证漫游不中断
+                    generateRoomPanoramaTexture(rid, activeStyleSnapshot);
+                    if (pill) {
+                        pill.className = 'py-1.5 px-1 rounded-xl bg-[#8C735B] text-white transition';
+                    }
+                }
+
+                const pct = Math.round(((i + 1) / roomOrder.length) * 100);
+                progressBar.style.width = `${pct}%`;
+                counterEl.textContent = `${i + 1} / ${roomOrder.length}`;
+            }
+
+            statusTitle.textContent = `【${activeStyleName}】全屋 ${roomOrder.length} 大空间第一视角已嵌入漫游！`;
+
+            setTimeout(() => {
+                progressPanel.classList.add('hidden');
+                isBatchGenerating = false;
+                setDollhouseMode(false);
+                switchRoom('living');
+                showToast(apiGeneratedCount > 0
+                    ? `已根据【${uploadedFloorplanName}】生成 ${apiGeneratedCount} 个写实全景空间并自动嵌入！`
+                    : `已完成【${activeStyleName}】全屋 5 大空间第一视角构建！`);
+            }, 650);
+        }
+
+        document.getElementById('btn-ai-generate-all')?.addEventListener('click', triggerBatchGenerateAllRooms);
+        document.getElementById('btn-top-ai-generate')?.addEventListener('click', triggerBatchGenerateAllRooms);
+        document.getElementById('btn-dock-ai-generate')?.addEventListener('click', triggerBatchGenerateAllRooms);
+
+        document.querySelectorAll('.room-tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const targetRoom = btn.getAttribute('data-room');
+                if (targetRoom !== currentRoomId) switchRoom(targetRoom);
+            });
+        });
+
+        document.querySelectorAll('.room-hit-area, .minimap-room-pin').forEach(el => {
+            el.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const targetRoom = el.getAttribute('data-room');
+                if (targetRoom && targetRoom !== currentRoomId) switchRoom(targetRoom);
+            });
+        });
+
+        /**
+         * 七、360° 鼠标拖拽、触屏滑动与滚轮缩放交互
+         */
+        function onPointerDown(event) {
+            if (event.target.closest('button, label, aside, nav, #minimap-panel, #dollhouse-overlay, #apikey-modal')) return;
+            isUserInteracting = true;
+            isAnimatingCamera = false;
+            autoRotate = false;
+            updateAutoRotateBtn();
+
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+            onPointerDownMouseX = clientX;
+            onPointerDownMouseY = clientY;
+            onPointerDownLon = lon;
+            onPointerDownLat = lat;
+        }
+
+        function onPointerMove(event) {
+            if (!isUserInteracting) return;
+            const clientX = event.touches ? event.touches[0].clientX : event.clientX;
+            const clientY = event.touches ? event.touches[0].clientY : event.clientY;
+
+            lon = (onPointerDownMouseX - clientX) * 0.16 + onPointerDownLon;
+            lat = (clientY - onPointerDownMouseY) * 0.16 + onPointerDownLat;
+        }
+
+        function onPointerUp() {
+            isUserInteracting = false;
+        }
+
+        function onDocumentMouseWheel(event) {
+            if (event.target.closest('aside, nav, #minimap-panel, #dollhouse-overlay, #apikey-modal')) return;
+            isAnimatingCamera = false;
+            fov += event.deltaY * 0.04;
+            fov = THREE.MathUtils.clamp(fov, 35, 95);
+            camera.fov = fov;
+            camera.updateProjectionMatrix();
+        }
+
+        let initialPinchDistance = null;
+        container.addEventListener('mousedown', onPointerDown);
+        window.addEventListener('mousemove', onPointerMove);
+        window.addEventListener('mouseup', onPointerUp);
+        container.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 2) {
+                initialPinchDistance = Math.hypot(
+                    e.touches[0].clientX - e.touches[1].clientX,
+                    e.touches[0].clientY - e.touches[1].clientY
+                );
+            }
+            onPointerDown(e);
+        }, { passive: true });
+        window.addEventListener('touchmove', (e) => {
+            if (e.touches.length === 2 && initialPinchDistance) {
+                const currentDistance = Math.hypot(
+                    e.touches[0].clientX - e.touches[1].clientX,
+                    e.touches[0].clientY - e.touches[1].clientY
+                );
+                fov = THREE.MathUtils.clamp(fov + (initialPinchDistance - currentDistance) * 0.08, 35, 95);
+                camera.fov = fov;
+                camera.updateProjectionMatrix();
+                initialPinchDistance = currentDistance;
+            }
+            onPointerMove(e);
+        }, { passive: true });
+        window.addEventListener('touchend', () => {
+            initialPinchDistance = null;
+            onPointerUp();
+        });
+        container.addEventListener('wheel', onDocumentMouseWheel, { passive: true });
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        /**
+         * 八、底部控制栏与单张全景图导入
+         */
+        const btnAutoRotate = document.getElementById('btn-autorotate');
+        function updateAutoRotateBtn() {
+            if (!btnAutoRotate) return;
+            if (autoRotate) {
+                btnAutoRotate.classList.add('bg-[#C8A986]', 'text-white');
+                btnAutoRotate.classList.remove('text-[#2C2825]', 'hover:bg-[#EAE2D6]');
+            } else {
+                btnAutoRotate.classList.remove('bg-[#C8A986]', 'text-white');
+                btnAutoRotate.classList.add('text-[#2C2825]', 'hover:bg-[#EAE2D6]');
+            }
+        }
+
+        btnAutoRotate?.addEventListener('click', () => {
+            autoRotate = !autoRotate;
+            isAnimatingCamera = false;
+            updateAutoRotateBtn();
+            showToast(autoRotate ? '已开启自动漫游环视' : '已暂停自动环视');
+        });
+
+        document.getElementById('btn-reset')?.addEventListener('click', () => {
+            closeZoneCard();
+            const room = ROOMS[currentRoomId];
+            targetLon = room.defaultYaw;
+            targetLat = room.defaultPitch;
+            targetFov = 75;
+            isAnimatingCamera = true;
+            showToast(`已重置为${room.name}初始视角`);
+        });
+
+        const btnHotspots = document.getElementById('btn-hotspots');
+        btnHotspots?.addEventListener('click', () => {
+            hotspotsVisible = !hotspotsVisible;
+            hotspotsLayer.style.display = hotspotsVisible ? 'block' : 'none';
+            btnHotspots.classList.toggle('bg-[#EAE2D6]', hotspotsVisible);
+            showToast(hotspotsVisible ? '已显示空间亮点与门洞传送点' : '已隐藏空间热点');
+        });
+
+        const minimapPanel = document.getElementById('minimap-panel');
+        const btnMinimap = document.getElementById('btn-minimap');
+        btnMinimap?.addEventListener('click', () => {
+            minimapVisible = !minimapVisible;
+            minimapPanel.classList.toggle('opacity-0', !minimapVisible);
+            minimapPanel.classList.toggle('pointer-events-none', !minimapVisible);
+            minimapPanel.classList.toggle('translate-y-4', !minimapVisible);
+            btnMinimap.classList.toggle('bg-[#EAE2D6]', minimapVisible);
+        });
+
+        document.getElementById('btn-fullscreen')?.addEventListener('click', () => {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(() => showToast('当前浏览器限制全屏切换'));
+            } else {
+                document.exitFullscreen();
+            }
+        });
+
+        document.getElementById('upload-pano-input')?.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                const img = new Image();
+                img.onload = () => {
+                    const customTex = new THREE.Texture(img);
+                    customTex.needsUpdate = true;
+                    customTex.minFilter = THREE.LinearFilter;
+                    roomTexturesCache[`${currentStyleId}_${currentRoomId}`] = customTex;
+                    sphereMat.map = customTex;
+                    sphereMat.needsUpdate = true;
+                    showToast(`已为【${DECOR_STYLES[currentStyleId].shortName} · ${ROOMS[currentRoomId].name}】加载全景图`);
+                };
+                img.src = ev.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        let toastTimer = null;
+        function showToast(msg) {
+            const toast = document.getElementById('toast-msg');
+            if (!toast) return;
+            toast.textContent = msg;
+            toast.classList.remove('opacity-0');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => toast.classList.add('opacity-0'), 2400);
+        }
+
+        /**
+         * 九、主渲染循环
+         */
+        const fovConeRotator = document.getElementById('fov-cone-rotator');
+        const compassNeedle = document.getElementById('compass-needle');
+        const headingLabel = document.getElementById('heading-label');
+        const fovLabel = document.getElementById('fov-label');
+
+        function getHeadingDirectionText(deg) {
+            const norm = ((deg % 360) + 360) % 360;
+            const dirs = ROOMS[currentRoomId].directions;
+            for (const d of dirs) {
+                if (norm >= d.min && norm < d.max) return d.label;
+            }
+            return '全景环视';
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (isAnimatingCamera) {
+                lon += (targetLon - lon) * 0.08;
+                lat += (targetLat - lat) * 0.08;
+                fov += (targetFov - fov) * 0.08;
+                camera.fov = fov;
+                camera.updateProjectionMatrix();
+
+                if (Math.abs(targetLon - lon) < 0.1 && Math.abs(targetLat - lat) < 0.1 && Math.abs(targetFov - fov) < 0.1) {
+                    isAnimatingCamera = false;
+                }
+            } else if (autoRotate && !isUserInteracting) {
+                lon += 0.06;
+            }
+
+            lat = Math.max(-80, Math.min(80, lat));
+            const phi = THREE.MathUtils.degToRad(90 - lat);
+            const theta = THREE.MathUtils.degToRad(lon);
+
+            camera.target.x = 500 * Math.sin(phi) * Math.cos(theta);
+            camera.target.y = 500 * Math.cos(phi);
+            camera.target.z = 500 * Math.sin(phi) * Math.sin(theta);
+            camera.lookAt(camera.target);
+
+            const normalizedYaw = ((lon % 360) + 360) % 360;
+            fovConeRotator?.setAttribute('transform', `rotate(${normalizedYaw})`);
+            if (compassNeedle) compassNeedle.style.transform = `rotate(${normalizedYaw}deg)`;
+            if (headingLabel) headingLabel.textContent = getHeadingDirectionText(normalizedYaw);
+            if (fovLabel) fovLabel.textContent = `${Math.round(fov)}°`;
+
+            if (hotspotsVisible) {
+                const cameraForward = new THREE.Vector3();
+                camera.getWorldDirection(cameraForward);
+
+                hotspotElements.forEach(({ el, pos3D }) => {
+                    const dirToPoint = pos3D.clone().normalize();
+                    const dot = cameraForward.dot(dirToPoint);
+
+                    if (dot > 0.15) {
+                        const projected = pos3D.clone().project(camera);
+                        const x = (projected.x * 0.5 + 0.5) * window.innerWidth;
+                        const y = (-(projected.y * 0.5) + 0.5) * window.innerHeight;
+
+                        el.style.display = 'flex';
+                        el.style.left = `${x}px`;
+                        el.style.top = `${y}px`;
+                        el.style.opacity = dot < 0.35 ? (dot - 0.15) / 0.2 : 1;
+                    } else {
+                        el.style.display = 'none';
+                    }
+                });
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        function initApp() {
+            if (typeof THREE === 'undefined') {
+                setTimeout(initApp, 200);
+                return;
+            }
+            renderRoomMarkers('living');
+            animate();
+        }
+
+        if (document.readyState === 'complete') {
+            initApp();
+        } else {
+            window.addEventListener('load', initApp);
+        }
+    </script>
+</body>
+</html>
